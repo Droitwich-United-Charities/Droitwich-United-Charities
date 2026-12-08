@@ -8,6 +8,7 @@
 declare(strict_types=1);
 
 function run_cron(bool $heavy): array {
+    scrub_smtp_secrets();
     $log = [];
     $state = read_json('cron.json', []);
     $lock = fopen(dpath('cron.lock'), 'c');
@@ -112,4 +113,19 @@ function pseudo_cron(): void {
         elseif (function_exists('litespeed_finish_request')) @litespeed_finish_request();
         try { run_cron(false); } catch (Throwable $e) { }
     });
+}
+
+/** One-off clean-up: older versions put the encoded SMTP password into email error messages. Remove it. */
+function scrub_smtp_secrets(): void {
+    $st = read_json('cron.json', []);
+    if (!empty($st['scrubbedSmtp1'])) return;
+    $re = '#[A-Za-z0-9+/]{12,}={0,2} (→|\\\\u2192) (?=\d{3}[ -])#';
+    $secrets = [];
+    $pw = (string)(portal_settings()['smtp']['pass'] ?? '');
+    if (strlen($pw) >= 8) { $secrets[] = base64_encode($pw); $secrets[] = $pw; }
+    $clean = function (string $t) use ($re, $secrets) { $t = preg_replace($re, 'Password $1 ', $t); return $secrets ? str_replace($secrets, '[hidden]', $t) : $t; };
+    with_lock('outbox.json', [], function (&$o) use ($clean) { foreach ($o as &$x) if (!empty($x['error'])) $x['error'] = $clean((string)$x['error']); });
+    $p = dpath('audit.log');
+    if (is_file($p)) { $fh = fopen($p, 'c+'); if ($fh && flock($fh, LOCK_EX)) { $t = stream_get_contents($fh); $n = $clean($t); if ($n !== $t) { ftruncate($fh, 0); rewind($fh); fwrite($fh, $n); } flock($fh, LOCK_UN); } if ($fh) fclose($fh); }
+    $st = read_json('cron.json', []); $st['scrubbedSmtp1'] = time(); write_json('cron.json', $st);
 }

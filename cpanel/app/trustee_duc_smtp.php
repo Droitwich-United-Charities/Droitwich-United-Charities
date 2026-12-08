@@ -23,10 +23,11 @@ function smtp_send(string $to, string $subject, string $html, array $attachments
         }
         return [$code, trim($lines)];
     };
-    $cmd = function (string $s, array $ok) use ($fp, $read) {
+    $cmd = function (string $s, array $ok, string $label = '') use ($fp, $read) {
         fwrite($fp, $s . "\r\n");
         [$code, $msg] = $read();
-        if (!in_array($code, $ok, true)) throw new RuntimeException((strpos($s, 'AUTH') === 0 || strlen($s) > 60 ? explode(' ', $s)[0] : $s) . ' → ' . $msg);
+        // never put what we sent into the error if it could be a username or password
+        if (!in_array($code, $ok, true)) throw new RuntimeException(($label !== '' ? $label : (strpos($s, 'AUTH') === 0 || strlen($s) > 60 ? explode(' ', $s)[0] : $s)) . ' → ' . smtp_explain($code, $msg));
         return $msg;
     };
     try {
@@ -43,10 +44,10 @@ function smtp_send(string $to, string $subject, string $html, array $attachments
         if ($c['user'] !== '') {
             if (stripos($ehlo, 'AUTH') !== false && preg_match('/AUTH[ =][^\n]*LOGIN/i', $ehlo)) {
                 $cmd('AUTH LOGIN', [334]);
-                $cmd(base64_encode($c['user']), [334]);
-                $cmd(base64_encode($c['pass']), [235]);
+                $cmd(base64_encode($c['user']), [334], 'Username');
+                $cmd(base64_encode($c['pass']), [235], 'Password');
             } else {
-                $cmd('AUTH PLAIN ' . base64_encode("\0" . $c['user'] . "\0" . $c['pass']), [235]);
+                $cmd('AUTH PLAIN ' . base64_encode("\0" . $c['user'] . "\0" . $c['pass']), [235], 'Sign-in');
             }
         }
         $cmd('MAIL FROM:<' . $c['from'] . '>', [250]);
@@ -98,4 +99,12 @@ function smtp_build_message(array $c, string $to, string $subject, string $html,
     }
     $body .= "--$mix--\r\n";
     return implode("\r\n", $h) . "\r\n\r\n" . $body;
+}
+
+/** Add a plain-English hint to common sign-in refusals. */
+function smtp_explain(int $code, string $msg): string {
+    if ($code === 535 && stripos($msg, '5.7.139') !== false) return $msg . ' – SMTP AUTH is switched off for this mailbox, or security defaults/MFA block it. Turn on "Authenticated SMTP" for the mailbox in Microsoft 365 admin.';
+    if ($code === 535) return $msg . ' – the email server refused the username or password. Check the username is the full email address and the password is current, and that "Authenticated SMTP" is on for the mailbox.';
+    if ($code === 550 && stripos($msg, '5.7.30') !== false) return $msg . ' – Microsoft no longer accepts passwords here for this tenant.';
+    return $msg;
 }
